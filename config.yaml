@@ -1,0 +1,23 @@
+models:
+  default: "gemini-2.5-flash"
+
+runtime:
+  mock_llm: false
+  max_iterations: 25
+  allow_commit: false
+  allow_push: false
+  test_timeout_seconds: 120
+  test_command_allowlist: ["python -m unittest", "pytest", "python -m pytest"]
+  github_enabled: true
+  allow_pr_draft: false
+  branch_prefix: "solo/issue"
+  llm_backend: "cloud"
+  ollama_base_url: "http://127.0.0.1:11434/v1"
+  ollama_max_tokens: 8192
+  ollama_think: false
+  ollama_timeout_seconds: 600
+  test_baseline_before_patch: true
+  patch_strategy_max_diff_lines: 600
+  patch_strategy_max_diff_bytes: 100000
+  read_file_max_chars: 12000
+  list_files_max: 120

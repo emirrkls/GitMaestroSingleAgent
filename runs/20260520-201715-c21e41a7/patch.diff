@@ -1,0 +1,13 @@
+diff --git a/retailflow/inventory.py b/retailflow/inventory.py
+index 918d825..775f18d 100644
+--- a/retailflow/inventory.py
++++ b/retailflow/inventory.py
+@@ -51,4 +51,7 @@ class InventoryService:
+         match = next((r for r in self._records.values() if r.reservation_id == reservation_id), None)
+         if match is None:
+             raise KeyError(reservation_id)
+-        del self._records[match.sku]
++        sku = match.sku
++        qty = match.quantity
++        self._reserved[sku] = max(0, self._reserved.get(sku, 0) - qty)
++        del self._records[sku]

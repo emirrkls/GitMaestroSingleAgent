@@ -1,0 +1,1 @@
+Fixed issue with loyalty balance jumping after repeat purchase

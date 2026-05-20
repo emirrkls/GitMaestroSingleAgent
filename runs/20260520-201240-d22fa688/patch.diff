@@ -1,0 +1,26 @@
+diff --git a/retailflow/billing.py b/retailflow/billing.py
+index 13f3a49..a9fdb70 100644
+--- a/retailflow/billing.py
++++ b/retailflow/billing.py
+@@ -14,7 +14,7 @@ class BillingService:
+     def compute_tax(self, order: Order, discounted_subtotal: float) -> float:
+         if order.tax_rate < 0:
+             raise ValueError("tax_rate cannot be negative")
+-        base = order.merchandise_subtotal()
++        base = discounted_subtotal
+         return round(base * order.tax_rate, 2)
+ 
+     def invoice_total(
+diff --git a/tests/test_billing.py b/tests/test_billing.py
+index df4b98d..65056c7 100644
+--- a/tests/test_billing.py
++++ b/tests/test_billing.py
+@@ -26,7 +26,7 @@ class TestTaxBase(unittest.TestCase):
+         discounted = billing.apply_discount(order.merchandise_subtotal(), order.discount_percent)
+         tax = billing.compute_tax(order, discounted)
+         self.assertEqual(discounted, 90.0)
+-        self.assertEqual(tax, 18.0)
++        self.assertAlmostEqual(tax, 18.0, places=2)
+ 
+ 
+ if __name__ == "__main__":

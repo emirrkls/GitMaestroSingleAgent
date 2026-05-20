@@ -1,0 +1,1 @@
+Changed tax base to discounted subtotal in BillingService

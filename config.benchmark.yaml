@@ -1,0 +1,30 @@
+# Single-agent benchmark profile (aligned with GitMaestro Run B models).
+# Usage: python solo/__main__.py run --repo emirrkls/MaestroComparisonTests --issue N --config config.benchmark.yaml
+#
+# Requires: NVIDIA_API_KEY or NVCF_API_KEY, local Ollama for local/* models.
+
+models:
+  default: "nvidia/meta/llama-3.3-70b-instruct"
+
+runtime:
+  mock_llm: false
+  max_iterations: 25
+  allow_commit: true
+  allow_push: true
+  github_enabled: true
+  allow_pr_draft: true
+  branch_prefix: "solo/benchmark"
+  test_timeout_seconds: 120
+  test_command_allowlist: ["python -m unittest", "pytest", "python -m pytest"]
+  test_baseline_before_patch: true
+
+  llm_backend: "hybrid"
+  ollama_base_url: "http://127.0.0.1:11434/v1"
+  ollama_timeout_seconds: 720
+  ollama_max_tokens: 8192
+  ollama_think: false
+
+  nvidia_base_url: "https://integrate.api.nvidia.com/v1"
+  nvidia_timeout_seconds: 180
+  nvidia_max_tokens: 4096
+  nvidia_rpm_limit: 40

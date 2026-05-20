@@ -1,0 +1,9 @@
+# Cloned benchmark workspaces inside run dirs (large; re-clone via solo run)
+runs/**/workspace/
+__pycache__/
+*.pyc
+.venv/
+.env
+*.egg-info/
+dist/
+build/

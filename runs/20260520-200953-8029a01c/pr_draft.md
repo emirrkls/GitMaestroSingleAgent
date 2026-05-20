@@ -1,0 +1,1 @@
+The changes introduced to fix the percentage coupon issue caused multiple test failures, indicating potential regressions or unrelated issues. Further investigation is required to address these failures and ensure a safe fix.

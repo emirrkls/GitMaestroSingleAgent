@@ -1,0 +1,15 @@
+models:
+  default: "qwen2.5-coder:7b"
+
+runtime:
+  mock_llm: false
+  max_iterations: 25
+  llm_backend: "ollama"
+  ollama_base_url: "http://127.0.0.1:11434/v1"
+  ollama_max_tokens: 8192
+  ollama_think: false
+  ollama_timeout_seconds: 600
+  allow_commit: false
+  allow_push: false
+  github_enabled: true
+  test_baseline_before_patch: true
