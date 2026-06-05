@@ -1,0 +1,58 @@
+# Single-agent SWE-bench Lite profile — DeepSeek v4 **pro** (retry unresolved flash runs).
+# Usage:
+#   .\scripts\run_swe_lite_pro_retry.ps1
+
+models:
+  default: "deepseek/deepseek-v4-pro"
+
+runtime:
+  mock_llm: false
+  max_iterations: 40
+  allow_commit: true
+  allow_push: false
+  github_enabled: false
+  allow_pr_draft: false
+  branch_prefix: "solo/swe-bench-pro"
+  test_timeout_seconds: 120
+  test_command_allowlist: ["python -m unittest", "pytest", "python -m pytest"]
+  test_baseline_before_patch: true
+  use_tool_calling: true
+
+  test_backend: "auto"
+  swebench_command: "wsl -d Ubuntu-24.04 -- /mnt/c/Users/Emir/Desktop/GitMaestro/.venv-wsl/bin/python -m swebench.harness.run_evaluation"
+  swebench_dataset_name: "SWE-bench/SWE-bench_Lite"
+  swebench_split: "test"
+  swebench_max_workers: 1
+  swebench_timeout_seconds: 1800
+  swebench_run_id_prefix: "solo-pro-v1"
+  swebench_model_name: "solo-pro-v1"
+
+  llm_backend: "hybrid"
+  ollama_base_url: "http://127.0.0.1:11434/v1"
+  ollama_timeout_seconds: 720
+  ollama_max_tokens: 8192
+  ollama_think: false
+
+  deepseek_base_url: "https://api.deepseek.com/v1"
+  deepseek_timeout_seconds: 300
+  deepseek_max_tokens: 8192
+  deepseek_rpm_limit: 45
+  deepseek_max_retries: 3
+  deepseek_initial_backoff: 2.0
+  deepseek_rpm_overrides:
+    "deepseek-v4-flash": 40
+    "deepseek-v4-pro": 15
+
+  harness_cooldown_seconds: 120
+  auto_finish_on_harness_pass: true
+  progress_adaptive_budget: true
+  progress_max_bonus_turns: 15
+  progress_bonus_per_grant: 5
+  progress_explore_trap_min_turns: 12
+  progress_explore_trap_streak: 8
+  progress_auto_verify_at_budget: true
+
+  read_file_max_chars: 16000
+  list_files_max: 200
+  patch_strategy_max_diff_lines: 400
+  patch_strategy_max_diff_bytes: 80000

@@ -1,9 +1,65 @@
-# Cloned benchmark workspaces inside run dirs (large; re-clone via solo run)
-runs/**/workspace/
-__pycache__/
-*.pyc
-.venv/
+# Secrets and local env
 .env
-*.egg-info/
-dist/
+.env.local
+.env.*.local
+
+# Run artifacts (local only; reproduce via `python -m solo run`)
+runs/*
+!runs/README.md
+
+# SWE-bench harness / batch evaluation output
+logs/
+
+# Generated benchmark prediction exports (scripts/export_benchmark_predictions.py)
+solo-v1.*.json
+solo-pro-v1.*.json
+*.predictions.jsonl
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
 build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+.venv-wsl/
+venv/
+ENV/
+env/
+
+# Testing / coverage / typecheck caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/

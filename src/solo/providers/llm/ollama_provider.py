@@ -5,7 +5,8 @@ import socket
 import urllib.error
 import urllib.request
 
-from solo.providers.llm.base import LLMProvider, LLMResponse
+from solo.providers.llm.base import LLMProvider, LLMResponse, ToolCall
+from solo.providers.llm.chat_completions import ChatCompletionResult, parse_chat_response
 
 
 class OllamaProvider(LLMProvider):
@@ -71,6 +72,48 @@ class OllamaProvider(LLMProvider):
         payload_out = json.loads(raw or "{}")
         text = _extract_choice_text(payload_out)
         return LLMResponse(text=text, model=model)
+
+    def chat(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, object]],
+        tools: list[dict[str, object]] | None = None,
+    ) -> ChatCompletionResult:
+        url = f"{self.base_url}/chat/completions"
+        payload: dict[str, object] = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.2,
+            "stream": False,
+            "max_tokens": self.max_tokens,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        think_value = _think_request_value(self.think)
+        if think_value is not None:
+            payload["think"] = think_value
+        data = json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(
+            url=url,
+            data=data,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+                raw = response.read().decode("utf-8")
+        except TimeoutError as exc:
+            raise RuntimeError(
+                f"Ollama request timed out after {self.timeout_seconds}s."
+            ) from exc
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:1200]
+            raise RuntimeError(f"Ollama HTTP error: {exc.code} body={detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Ollama network error: {exc.reason}") from exc
+        return parse_chat_response(json.loads(raw or "{}"), model=model)
 
 
 def _think_request_value(think: bool | str) -> bool | str | None:

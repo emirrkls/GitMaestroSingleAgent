@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -12,12 +13,24 @@ from solo.config.settings import AppConfig
 from solo.core.logger import EventLogger
 from solo.core.message import AgentEvent, new_correlation_id
 from solo.core.state import RunState
+from solo.policies.benchmark_exploration import bootstrap_benchmark_workspace
+from solo.policies.benchmark_instance import BenchmarkInstance
 from solo.policies.complexity import classify_issue_complexity
 from solo.policies.safety import evaluate_safety_gate
 from solo.policies.test_feedback import compare_test_results
+from solo.policies.test_output import summarize_test_observation
+from solo.policies.swebench_harness import parse_swebench_summary
 from solo.providers.github import GitHubProvider
 from solo.providers.llm.factory import build_llm_provider
 from solo.providers.test_runner import TestRunner
+
+
+@dataclass(slots=True)
+class _IssueSnapshot:
+    number: str | int
+    title: str
+    body: str
+    url: str
 
 
 class SoloOrchestrator:
@@ -27,18 +40,48 @@ class SoloOrchestrator:
         self.llm = build_llm_provider(config.runtime)
         self.github = GitHubProvider(repo_path=repo_path, enabled=config.runtime.github_enabled)
 
-    def run(self, repo_ref: str, issue_ref: str) -> RunState:
+    def run(
+        self,
+        repo_ref: str,
+        issue_ref: str,
+        *,
+        benchmark_instance: BenchmarkInstance | None = None,
+    ) -> RunState:
         task_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + str(uuid4())[:8]
         run_dir = self.repo_path / "runs" / task_id
-        workspace_path = self._prepare_workspace(repo_ref=repo_ref, run_dir=run_dir)
-        issue = self.github.fetch_issue(repo_ref, issue_ref)
-        issue_text = f"{issue.title}\n\n{issue.body}".strip()
-        complexity = classify_issue_complexity(issue_text, issue_ref=issue_ref)
+        base_commit = benchmark_instance.base_commit if benchmark_instance else None
+        workspace_path = self._prepare_workspace(
+            repo_ref=repo_ref,
+            run_dir=run_dir,
+            base_commit=base_commit,
+        )
+        workspace_bootstrap_log: list[str] = []
+        if benchmark_instance is not None:
+            scenario_runner = str(benchmark_instance.to_scenario().get("test_runner", "auto"))
+            workspace_bootstrap_log = bootstrap_benchmark_workspace(
+                workspace_path,
+                test_runner=scenario_runner,
+            )
+
+        if benchmark_instance is not None:
+            issue = _issue_from_benchmark_instance(benchmark_instance)
+            issue_text = benchmark_instance.problem_statement.strip()
+            effective_repo = benchmark_instance.repo
+            effective_issue_ref = benchmark_instance.instance_id
+            benchmark_scenario = benchmark_instance.to_scenario()
+        else:
+            issue = self.github.fetch_issue(repo_ref, issue_ref)
+            issue_text = f"{issue.title}\n\n{issue.body}".strip()
+            effective_repo = repo_ref
+            effective_issue_ref = issue_ref
+            benchmark_scenario = None
+
+        complexity = classify_issue_complexity(issue_text, issue_ref=effective_issue_ref)
 
         state = RunState(
             task_id=task_id,
-            repo=repo_ref,
-            issue_ref=issue_ref,
+            repo=effective_repo,
+            issue_ref=effective_issue_ref,
             run_dir=run_dir,
             complexity=complexity,
             context={
@@ -52,6 +95,18 @@ class SoloOrchestrator:
                 "system_mode": "single_agent",
             },
         )
+        if benchmark_scenario is not None:
+            state.context["benchmark_scenario"] = dict(benchmark_scenario)
+            state.context["issue_category"] = str(benchmark_scenario.get("category", ""))
+        if benchmark_instance is not None:
+            state.context["benchmark_instance"] = {
+                "instance_id": benchmark_instance.instance_id,
+                "source": benchmark_instance.source,
+                "base_commit": benchmark_instance.base_commit,
+            }
+        if workspace_bootstrap_log:
+            state.context["workspace_bootstrap_log"] = workspace_bootstrap_log
+
         logger = EventLogger(run_dir)
 
         def log_event(event: AgentEvent) -> None:
@@ -64,8 +119,23 @@ class SoloOrchestrator:
                 "complexity": complexity,
                 "max_iterations": self.config.runtime.max_iterations,
                 "model": self.config.models.default,
+                "use_tool_calling": self.config.runtime.use_tool_calling,
+                "test_backend": self.config.runtime.test_backend,
+                "benchmark_instance": benchmark_instance.instance_id if benchmark_instance else None,
             },
         )
+        if benchmark_instance is not None:
+            logger.write_json(
+                "benchmark_instance.json",
+                {
+                    "instance_id": benchmark_instance.instance_id,
+                    "repo": benchmark_instance.repo,
+                    "base_commit": benchmark_instance.base_commit,
+                    "source": benchmark_instance.source,
+                },
+            )
+        if workspace_bootstrap_log:
+            logger.write_json("workspace_bootstrap.json", {"steps": workspace_bootstrap_log})
         logger.write_json(
             "score.json",
             {
@@ -77,12 +147,26 @@ class SoloOrchestrator:
         )
 
         if complexity == "ambiguous":
-            return self._escalate_ambiguous(state, logger, issue, repo_ref)
+            return self._escalate_ambiguous(state, logger, issue, effective_repo)
 
         test_runner = TestRunner(
             repo_path=workspace_path,
             allowed_prefixes=self.config.runtime.test_command_allowlist,
             timeout_seconds=self.config.runtime.test_timeout_seconds,
+            backend=self.config.runtime.test_backend,
+            benchmark_instance_id=benchmark_instance.instance_id if benchmark_instance else "",
+            benchmark_source=benchmark_instance.source if benchmark_instance else "",
+            project_root=self.repo_path,
+            run_dir=run_dir,
+            swebench_command=self.config.runtime.swebench_command,
+            swebench_dataset_name=self.config.runtime.swebench_dataset_name,
+            swebench_split=self.config.runtime.swebench_split,
+            swebench_max_workers=self.config.runtime.swebench_max_workers,
+            swebench_timeout_seconds=self.config.runtime.swebench_timeout_seconds,
+            swebench_run_id_prefix=self.config.runtime.swebench_run_id_prefix,
+            swebench_model_name=self.config.runtime.swebench_model_name,
+            benchmark_context=state.context,
+            harness_cooldown_seconds=self.config.runtime.harness_cooldown_seconds,
         )
         tools = ToolExecutor(
             workspace_path,
@@ -120,6 +204,10 @@ class SoloOrchestrator:
                 state.context.get("test_baseline") if isinstance(state.context.get("test_baseline"), dict) else None,
                 post_test,
             )
+            harness = parse_swebench_summary(str(post_test.get("stdout") or ""))
+            if harness is not None and not harness.get("resolved"):
+                proposed = "reject"
+                state.decision_trace.append("Downgraded commit_ready → reject (harness unresolved).")
             state.context["test_comparison"] = comparison
             state.decision_trace.append(f"Test policy: {comparison['summary']}")
             log_event(
@@ -158,7 +246,7 @@ class SoloOrchestrator:
         state.final_decision = proposed
         state.decision_trace.append(f"Agent finish rationale: {finish.get('rationale', '')[:240]}")
 
-        self._write_artifacts(logger, state, issue, repo_ref, tools)
+        self._write_artifacts(logger, state, issue, effective_repo, tools)
         log_event(
             AgentEvent(
                 task_id=task_id,
@@ -224,7 +312,7 @@ class SoloOrchestrator:
         commands = test_runner.discover_commands()
         cmd = commands[0] if commands else "python -m unittest discover -s . -p test*.py"
         result = test_runner.run(cmd)
-        payload = {"command": cmd, **result}
+        payload = {"command": cmd, **result, "analysis": summarize_test_observation(result)}
         log_event(
             AgentEvent(
                 task_id=state.task_id,
@@ -309,7 +397,7 @@ class SoloOrchestrator:
             "GitHub finalize skipped in single-agent MVP (enable via config flags).",
         )
 
-    def _issue_snapshot_md(self, repo_ref: str, issue: Any) -> str:
+    def _issue_snapshot_md(self, repo_ref: str, issue: _IssueSnapshot) -> str:
         return "\n".join(
             [
                 "# Issue Snapshot",
@@ -325,11 +413,21 @@ class SoloOrchestrator:
             ]
         )
 
-    def _prepare_workspace(self, repo_ref: str, run_dir: Path) -> Path:
+    def _prepare_workspace(
+        self,
+        repo_ref: str,
+        run_dir: Path,
+        *,
+        base_commit: str | None = None,
+    ) -> Path:
         workspace = run_dir / "workspace"
         clone_url = f"https://github.com/{repo_ref}.git"
+        if base_commit:
+            clone_args = ["git", "clone", clone_url, str(workspace)]
+        else:
+            clone_args = ["git", "clone", "--depth", "1", clone_url, str(workspace)]
         completed = subprocess.run(
-            ["git", "clone", "--depth", "1", clone_url, str(workspace)],
+            clone_args,
             cwd=str(self.repo_path),
             capture_output=True,
             text=True,
@@ -338,4 +436,26 @@ class SoloOrchestrator:
         )
         if completed.returncode != 0:
             return self.repo_path
+        if base_commit:
+            checkout = subprocess.run(
+                ["git", "checkout", "--force", base_commit],
+                cwd=str(workspace),
+                capture_output=True,
+                text=True,
+                shell=False,
+                check=False,
+            )
+            if checkout.returncode != 0:
+                return self.repo_path
         return workspace
+
+
+def _issue_from_benchmark_instance(instance: BenchmarkInstance) -> _IssueSnapshot:
+    title_line = instance.problem_statement.strip().splitlines()[0] if instance.problem_statement else ""
+    title = title_line.lstrip("#").strip()[:240] or instance.instance_id
+    return _IssueSnapshot(
+        number=instance.instance_id,
+        title=title,
+        body=instance.problem_statement,
+        url=f"benchmark://{instance.instance_id}",
+    )

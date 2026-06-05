@@ -8,7 +8,7 @@ Assignment #3 baseline: **one autonomous agent** fixes GitHub issues via a **too
 - Tools: `list_files`, `read_file`, `search_text`, `apply_edit`, `run_tests`, `finish`
 - No Analyst / Scout / Surgeon / Critic / Scribe agents
 
-Compare with multi-agent [GitMaestro](../GitMaestro).
+Compare with multi-agent [GitMaestro](https://github.com/emirrkls/GitMaestro).
 
 ## CLI
 

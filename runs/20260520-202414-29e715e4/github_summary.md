@@ -1,1 +1,0 @@
-GitHub finalize skipped in single-agent MVP (enable via config flags).

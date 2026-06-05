@@ -5,10 +5,13 @@ from pathlib import Path
 
 
 def _bootstrap_src() -> None:
-    root = Path(__file__).resolve().parent.parent
-    src = root / "src"
-    if str(src) not in sys.path:
-        sys.path.insert(0, str(src))
+    src = Path(__file__).resolve().parent.parent / "src"
+    src_s = str(src)
+    if src_s not in sys.path:
+        sys.path.insert(0, src_s)
+    for key in list(sys.modules):
+        if key == "solo" or key.startswith("solo."):
+            del sys.modules[key]
 
 
 def main() -> int:

@@ -1,6 +1,0 @@
-{
-  "score_id": "20260520-202821-decdfb3b",
-  "complexity": "high",
-  "system_mode": "single_agent",
-  "note": "No multi-agent movements; single FixerAgent tool loop."
-}

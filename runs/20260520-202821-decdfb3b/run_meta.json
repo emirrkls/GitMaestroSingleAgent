@@ -1,6 +1,0 @@
-{
-  "system_mode": "single_agent",
-  "complexity": "high",
-  "max_iterations": 25,
-  "model": "nvidia/meta/llama-3.3-70b-instruct"
-}

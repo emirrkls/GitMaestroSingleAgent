@@ -9,9 +9,9 @@ from typing import Callable
 
 from solo.config.settings import RuntimeConfig
 from solo.providers.llm.base import LLMProvider
+from solo.providers.llm.chat_completions import ChatCompletionResult, OpenAICompatProvider
 from solo.providers.llm.gemini import GeminiProvider
 from solo.providers.llm.mock import MockLLMProvider
-from solo.providers.llm.nvidia_provider import NvidiaProvider
 from solo.providers.llm.ollama_provider import OllamaProvider
 from solo.providers.llm.openrouter import OpenRouterProvider
 
@@ -59,6 +59,17 @@ class RateLimitedProvider(LLMProvider):
         limiter.acquire()
         return self.inner.complete(model=model, prompt=prompt)
 
+    def chat(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, object]],
+        tools: list[dict[str, object]] | None = None,
+    ) -> ChatCompletionResult:
+        limiter = self._limiter_for_model(model)
+        limiter.acquire()
+        return self.inner.chat(model=model, messages=messages, tools=tools)
+
     def _limiter_for_model(self, model: str) -> RPMRateLimiter:
         rpm = self.model_rpm_overrides.get(model)
         if rpm is None:
@@ -76,10 +87,12 @@ class PrefixHybridProvider(LLMProvider):
         self,
         *,
         local: LLMProvider,
-        nvidia: LLMProvider | None,
+        nvidia: LLMProvider | None = None,
+        deepseek: LLMProvider | None = None,
     ) -> None:
         self.local = local
         self.nvidia = nvidia
+        self.deepseek = deepseek
 
     def complete(self, *, model: str, prompt: str):
         prefix, resolved = _split_model_prefix(model)
@@ -91,15 +104,48 @@ class PrefixHybridProvider(LLMProvider):
                     "Model requested NVIDIA provider but NVIDIA_API_KEY/NVCF_API_KEY is not set."
                 )
             return self.nvidia.complete(model=resolved, prompt=prompt)
+        if prefix == "deepseek":
+            if self.deepseek is None:
+                raise RuntimeError(
+                    "Model requested DeepSeek provider but DEEPSEEK_API_KEY is not set."
+                )
+            return self.deepseek.complete(model=resolved, prompt=prompt)
         raise RuntimeError(
             f"Unknown hybrid model prefix '{prefix}' for model='{model}'. "
-            "Use local/<model> or nvidia/<model>."
+            "Use local/<model>, nvidia/<model>, or deepseek/<model>."
+        )
+
+    def chat(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, object]],
+        tools: list[dict[str, object]] | None = None,
+    ) -> ChatCompletionResult:
+        prefix, resolved = _split_model_prefix(model)
+        if prefix in (None, "local", "ollama"):
+            return self.local.chat(model=resolved, messages=messages, tools=tools)
+        if prefix == "nvidia":
+            if self.nvidia is None:
+                raise RuntimeError(
+                    "Model requested NVIDIA provider but NVIDIA_API_KEY/NVCF_API_KEY is not set."
+                )
+            return self.nvidia.chat(model=resolved, messages=messages, tools=tools)
+        if prefix == "deepseek":
+            if self.deepseek is None:
+                raise RuntimeError(
+                    "Model requested DeepSeek provider but DEEPSEEK_API_KEY is not set."
+                )
+            return self.deepseek.chat(model=resolved, messages=messages, tools=tools)
+        raise RuntimeError(
+            f"Unknown hybrid model prefix '{prefix}' for model='{model}'. "
+            "Use local/<model>, nvidia/<model>, or deepseek/<model>."
         )
 
 
 def _split_model_prefix(model: str) -> tuple[str | None, str]:
     head, sep, tail = model.partition("/")
-    if sep and head.lower() in {"local", "ollama", "nvidia"}:
+    if sep and head.lower() in {"local", "ollama", "nvidia", "deepseek"}:
         return head.lower(), tail.strip()
     return None, model
 
@@ -148,7 +194,10 @@ def build_llm_provider(runtime: RuntimeConfig) -> LLMProvider:
             think=runtime.ollama_think,
         )
     if runtime.llm_backend == "hybrid":
-        print("[solo] Using Hybrid backend (local + NVIDIA via model prefixes).", file=sys.stderr)
+        print(
+            "[solo] Using Hybrid backend (local + NVIDIA/DeepSeek via model prefixes).",
+            file=sys.stderr,
+        )
         local_provider = OllamaProvider(
             base_url=runtime.ollama_base_url,
             timeout_seconds=runtime.ollama_timeout_seconds,
@@ -158,11 +207,12 @@ def build_llm_provider(runtime: RuntimeConfig) -> LLMProvider:
         nvidia_key = os.getenv("NVIDIA_API_KEY", "").strip() or os.getenv("NVCF_API_KEY", "").strip()
         nvidia_provider: LLMProvider | None = None
         if nvidia_key:
-            nvidia_raw = NvidiaProvider(
+            nvidia_raw = OpenAICompatProvider(
                 api_key=nvidia_key,
                 base_url=runtime.nvidia_base_url,
                 timeout_seconds=runtime.nvidia_timeout_seconds,
                 max_tokens=runtime.nvidia_max_tokens,
+                log_label="nvidia",
             )
             nvidia_provider = RateLimitedProvider(
                 nvidia_raw,
@@ -170,13 +220,35 @@ def build_llm_provider(runtime: RuntimeConfig) -> LLMProvider:
                 provider_name="nvidia",
                 model_rpm_overrides=runtime.nvidia_rpm_overrides,
             )
+        deepseek_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+        deepseek_provider: LLMProvider | None = None
+        if deepseek_key:
+            deepseek_raw = OpenAICompatProvider(
+                api_key=deepseek_key,
+                base_url=runtime.deepseek_base_url,
+                timeout_seconds=runtime.deepseek_timeout_seconds,
+                max_tokens=runtime.deepseek_max_tokens,
+                log_label="deepseek",
+                max_retries=runtime.deepseek_max_retries,
+                initial_backoff=runtime.deepseek_initial_backoff,
+            )
+            deepseek_provider = RateLimitedProvider(
+                deepseek_raw,
+                rpm_limit=runtime.deepseek_rpm_limit,
+                provider_name="deepseek",
+                model_rpm_overrides=runtime.deepseek_rpm_overrides,
+            )
         else:
             print(
-                "[solo] WARNING: Hybrid backend active but NVIDIA_API_KEY/NVCF_API_KEY missing. "
-                "nvidia/* models will fail; local/* models continue.",
+                "[solo] WARNING: Hybrid backend active but DEEPSEEK_API_KEY missing. "
+                "deepseek/* models will fail.",
                 file=sys.stderr,
             )
-        return PrefixHybridProvider(local=local_provider, nvidia=nvidia_provider)
+        return PrefixHybridProvider(
+            local=local_provider,
+            nvidia=nvidia_provider,
+            deepseek=deepseek_provider,
+        )
 
     google_key = os.getenv("GOOGLE_API_KEY", "").strip()
     openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()

@@ -19,10 +19,19 @@ class RuntimeConfig:
     allow_push: bool
     test_timeout_seconds: int
     test_command_allowlist: list[str]
+    test_backend: str
+    swebench_command: str
+    swebench_dataset_name: str
+    swebench_split: str
+    swebench_max_workers: int
+    swebench_timeout_seconds: int
+    swebench_run_id_prefix: str
+    swebench_model_name: str
     github_enabled: bool
     allow_pr_draft: bool
     branch_prefix: str
     llm_backend: str
+    use_tool_calling: bool
     ollama_base_url: str
     ollama_max_tokens: int
     ollama_think: bool | str
@@ -37,6 +46,21 @@ class RuntimeConfig:
     nvidia_max_tokens: int
     nvidia_rpm_limit: int
     nvidia_rpm_overrides: dict[str, int]
+    deepseek_base_url: str
+    deepseek_timeout_seconds: int
+    deepseek_max_tokens: int
+    deepseek_rpm_limit: int
+    deepseek_rpm_overrides: dict[str, int]
+    deepseek_max_retries: int
+    deepseek_initial_backoff: float
+    harness_cooldown_seconds: int
+    auto_finish_on_harness_pass: bool
+    progress_adaptive_budget: bool
+    progress_max_bonus_turns: int
+    progress_bonus_per_grant: int
+    progress_explore_trap_min_turns: int
+    progress_explore_trap_streak: int
+    progress_auto_verify_at_budget: bool
 
 
 @dataclass(slots=True)
@@ -93,10 +117,30 @@ def load_config(config_path: Path, env_path: Path | None = None) -> AppConfig:
                     ["python -m unittest", "pytest", "python -m pytest"],
                 )
             ),
+            test_backend=str(runtime.get("test_backend", "local")).strip().lower(),
+            swebench_command=str(
+                runtime.get(
+                    "swebench_command",
+                    "python -m swebench.harness.run_evaluation",
+                )
+            ).strip(),
+            swebench_dataset_name=str(
+                runtime.get("swebench_dataset_name", "SWE-bench/SWE-bench_Lite")
+            ).strip(),
+            swebench_split=str(runtime.get("swebench_split", "test")).strip(),
+            swebench_max_workers=max(1, int(runtime.get("swebench_max_workers", 1))),
+            swebench_timeout_seconds=max(
+                60, int(runtime.get("swebench_timeout_seconds", 1800))
+            ),
+            swebench_run_id_prefix=str(
+                runtime.get("swebench_run_id_prefix", "solo-inline")
+            ).strip(),
+            swebench_model_name=str(runtime.get("swebench_model_name", "solo")).strip(),
             github_enabled=bool(runtime.get("github_enabled", True)),
             allow_pr_draft=bool(runtime.get("allow_pr_draft", False)),
             branch_prefix=str(runtime.get("branch_prefix", "solo/issue")),
             llm_backend=str(runtime.get("llm_backend", "cloud")).strip().lower(),
+            use_tool_calling=bool(runtime.get("use_tool_calling", True)),
             ollama_base_url=str(runtime.get("ollama_base_url", "http://127.0.0.1:11434/v1")).strip(),
             ollama_max_tokens=int(runtime.get("ollama_max_tokens", 8192)),
             ollama_think=_coerce_ollama_think(runtime.get("ollama_think", False)),
@@ -116,6 +160,32 @@ def load_config(config_path: Path, env_path: Path | None = None) -> AppConfig:
                 str(k): max(0, int(v))
                 for k, v in (runtime.get("nvidia_rpm_overrides") or {}).items()
             },
+            deepseek_base_url=str(
+                runtime.get("deepseek_base_url", "https://api.deepseek.com/v1")
+            ).strip(),
+            deepseek_timeout_seconds=max(60, int(runtime.get("deepseek_timeout_seconds", 300))),
+            deepseek_max_tokens=max(256, int(runtime.get("deepseek_max_tokens", 8192))),
+            deepseek_rpm_limit=max(0, int(runtime.get("deepseek_rpm_limit", 0))),
+            deepseek_rpm_overrides={
+                str(k): max(0, int(v))
+                for k, v in (runtime.get("deepseek_rpm_overrides") or {}).items()
+            },
+            deepseek_max_retries=max(0, int(runtime.get("deepseek_max_retries", 3))),
+            deepseek_initial_backoff=max(0.5, float(runtime.get("deepseek_initial_backoff", 2.0))),
+            harness_cooldown_seconds=max(0, int(runtime.get("harness_cooldown_seconds", 120))),
+            auto_finish_on_harness_pass=bool(runtime.get("auto_finish_on_harness_pass", True)),
+            progress_adaptive_budget=bool(runtime.get("progress_adaptive_budget", True)),
+            progress_max_bonus_turns=max(0, int(runtime.get("progress_max_bonus_turns", 15))),
+            progress_bonus_per_grant=max(1, int(runtime.get("progress_bonus_per_grant", 5))),
+            progress_explore_trap_min_turns=max(
+                1, int(runtime.get("progress_explore_trap_min_turns", 12))
+            ),
+            progress_explore_trap_streak=max(
+                1, int(runtime.get("progress_explore_trap_streak", 8))
+            ),
+            progress_auto_verify_at_budget=bool(
+                runtime.get("progress_auto_verify_at_budget", True)
+            ),
         ),
     )
 

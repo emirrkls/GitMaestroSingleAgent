@@ -1,1 +1,0 @@
-Modified ShippingCalculator to apply free shipping at exact threshold of $50
