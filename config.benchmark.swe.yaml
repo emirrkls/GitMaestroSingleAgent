@@ -1,7 +1,7 @@
 # Single-agent SWE-bench Lite profile (DeepSeek v4 flash + native tool calling).
 # Usage:
-#   python -m solo run --benchmark-manifest benchmarks/swe_lite_pilot27.jsonl \
-#     --benchmark-instance django__django-10924 --config config.benchmark.swe.yaml
+#   python -m solo run --benchmark-manifest benchmarks/swe_lite_final30.jsonl \
+#     --benchmark-instance pylint-dev__pylint-5859 --config config.benchmark.swe.yaml
 #
 # Required env: DEEPSEEK_API_KEY
 
@@ -22,7 +22,9 @@ runtime:
   use_tool_calling: true
 
   test_backend: "auto"
-  swebench_command: "wsl -d Ubuntu-24.04 -- /mnt/c/Users/Emir/Desktop/GitMaestro/.venv-wsl/bin/python -m swebench.harness.run_evaluation"
+  # Linux: use python3 directly. Windows: prefix with WSL, e.g.
+  # wsl -d Ubuntu-24.04 -- python3 -m swebench.harness.run_evaluation
+  swebench_command: "python -m swebench.harness.run_evaluation"
   swebench_dataset_name: "SWE-bench/SWE-bench_Lite"
   swebench_split: "test"
   swebench_max_workers: 1

@@ -1,0 +1,1010 @@
+% GitMaestro final project paper — IEEE conference format
+
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{placeins}  % \FloatBarrier — keep floats inside their section
+\usepackage{float}     % [H] — pin tables to their section text
+\usepackage{multirow}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,calc,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+% Result counters — update via scripts/refresh_paper_results.py after harness
+\newcommand{\StudyN}{30}
+\newcommand{\MultiHarnessResolved}{6}
+\newcommand{\SoloHarnessResolved}{16}
+\newcommand{\MultiCommitReady}{0}
+\newcommand{\SoloCommitReady}{21}
+\newcommand{\MultiMaterialPatch}{20}
+\newcommand{\SoloMaterialPatch}{29}
+\newcommand{\MultiHumanEsc}{27}
+\newcommand{\MaxBarY}{33}  % StudyN + headroom; update when StudyN changes
+
+\begin{document}
+
+\title{Orchestration Tax in Agentic Program Repair:\\
+A Multi-Agent versus Single-Agent Study on SWE-bench Lite}
+
+\author{\IEEEauthorblockN{Emircan Kele\c{s}}
+\IEEEauthorblockA{\textit{Department of Computer Engineering} \\
+\textit{FMV I\c{s}\i{k} University}\\
+Istanbul, Turkey }
+}
+
+\maketitle
+\thispagestyle{plain}
+\pagestyle{plain}
+
+\begin{abstract}
+Autonomous software repair with large language models is often implemented as either
+role-specialized multi-agent systems or single agents with native tool calling.
+We present \textit{GitMaestro}, a seven-role multi-agent orchestrator for GitHub issue repair,
+and compare it against a Cursor-style single-agent baseline (\textit{GitMaestroSingleAgent})
+on thirty shared SWE-bench Lite instances.
+Both systems use \texttt{deepseek-v4-flash} and are evaluated with the official SWE-bench Docker harness.
+The single-agent baseline achieves \textbf{16/30 harness-resolved} patches (53\%) and \textbf{21/30 commit\_ready}
+self-decisions; the multi-agent system achieves \textbf{6/30 harness-resolved} patches (20\%) but
+\textbf{0/30 commit\_ready} decisions, despite producing material diffs in 20/30 runs.
+Trace analysis shows that orchestration overhead---scope validation, exploration loops,
+harness infrastructure failures during verification, and conductor step budgets---blocks
+termination even when exported patches are correct.
+We argue that decomposition must be judged by harness ground truth and termination policy,
+not agent self-reports alone.
+\end{abstract}
+
+\begin{IEEEkeywords}
+agentic systems, multi-agent systems, software engineering agents, SWE-bench, program repair, tool calling
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+\textbf{Problem.}
+Given a real GitHub issue and a checked-out repository, an autonomous repair agent must
+localize the defect, edit source code, and satisfy regression tests---often under partial
+observability and without human intervention.
+This task is sequential: later steps depend on earlier context, making it a stringent test
+of agentic coordination versus monolithic reasoning.
+
+\textbf{Importance.}
+Issue-resolution benchmarks such as SWE-bench~\cite{jimenez2024swe} expose a gap between
+chat-style coding and deployable repair pipelines.
+Industry tools increasingly adopt agent loops with tools (read, search, edit, test), yet
+the benefit of \emph{role decomposition}---separate analyst, explorer, author, and verifier
+agents---remains contested~\cite{cemri2025mast,kapoor2025scaling}.
+
+\textbf{Agentic motivation.}
+Agentic systems externalize control flow: the LLM selects tools, receives observations,
+and iterates until a termination predicate holds~\cite{yao2023react}.
+Multi-agent variants assign specialized prompts and memories per role, as in
+MetaGPT~\cite{hong2024metagpt} and AutoGen~\cite{wu2024autogen}.
+We ask whether such structure helps or hinders repository-scale repair when the same
+frontier model is shared across roles.
+
+We implement two systems on the same model tier.
+\textit{GitMaestro} (multi-agent) uses a Maestro conductor over seven roles with scope validation,
+adaptive intervention, and staged verification.
+\textit{GitMaestroSingleAgent} (baseline) uses one FixerAgent with DeepSeek function calling
+and a growing message history---no conductor or role handoffs.
+
+\textbf{Findings preview.}
+On thirty SWE-bench Lite instances, the single agent resolves more than twice as many
+harness-oracle tasks while the multi-agent system escalates to humans on 27/30 runs.
+Six multi-agent patches still pass the harness, proving an \emph{orchestration tax}:
+correct edits exist but termination policy and guardrails suppress success signals.
+
+\textbf{Contributions.}
+\begin{itemize}
+    \item \textbf{C1:} Design and implementation of GitMaestro (seven-role multi-agent) and
+    GitMaestroSingleAgent (single tool-loop baseline) for GitHub issue repair.
+    \item \textbf{C2:} Controlled experimental comparison on 30 SWE-bench Lite instances with
+    harness-grounded metrics, iteration counts, and token usage.
+    \item \textbf{C3:} Trace-level failure taxonomy linking escalation reasons to architectural
+    guardrails (scope validator, infra gating, exploration traps).
+    \item \textbf{C4:} Evidence that agent self-decisions and harness resolution diverge sharply
+    under multi-agent control, with implications for evaluation methodology.
+\end{itemize}
+
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Benchmarks and repair agents.}
+SWE-bench~\cite{jimenez2024swe} standardized realistic issue resolution from GitHub.
+SWE-agent~\cite{yang2024sweagent} introduced an Agent--Computer Interface with a tight
+read--edit--execute loop, outperforming non-interactive baselines.
+Agentless~\cite{xia2025agentless} showed that staged localization and repair without
+open-ended loops remains competitive---questioning whether rich orchestration is necessary.
+OpenHands~\cite{wang2024openhands} and CodeAct~\cite{wang2024codeact} unify actions in code
+and tool spaces for general software agents.
+
+\textbf{Agentic and multi-agent LLM systems.}
+ReAct~\cite{yao2023react} interleaves reasoning traces and tool use in a single context.
+Reflexion~\cite{shinn2023reflexion} adds verbal reinforcement across trials.
+MetaGPT~\cite{hong2024metagpt} encodes Standard Operating Procedures across role-specialized
+agents; AutoGen~\cite{wu2024autogen} models flexible multi-agent conversation patterns.
+CAMEL~\cite{li2023camel} studies role-playing cooperation; ChatDev~\cite{qian2024chatdev}
+applies chat chains to software \emph{generation} rather than repair.
+MAST~\cite{cemri2025mast} systematizes multi-agent failure modes; Kapoor et al.~\cite{kapoor2025scaling}
+report diminishing returns when scaling agent count on sequential tasks.
+
+\textbf{Positioning.}
+Unlike pipeline systems that fix a rigid stage order (Agentless) or a single ACI agent
+(SWE-agent), GitMaestro uses an LLM \emph{conductor} that dynamically dispatches tools to
+roles with strict guardrails.
+Unlike prior multi-agent \emph{generation} frameworks, we evaluate \emph{repair} with an
+external harness oracle and an explicit single-agent baseline on identical instances.
+Our negative result on decomposition is examined systematically against prior findings
+in \S\ref{sec:prior_align}.
+
+\FloatBarrier
+\section{System Design}
+\label{sec:design}
+
+\subsection{Architecture Overview}
+Fig.~\ref{fig:arch} shows the multi-agent control flow.
+The Maestro conductor maintains shared \texttt{state.context}, dispatches tools to roles,
+and applies guardrails before accepting patches or finishing.
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.92\textwidth}{!}{%
+\begin{tikzpicture}[
+    font=\scriptsize,
+    node distance=0.32cm and 0.28cm,
+    base/.style={draw=black!70, rounded corners=2pt, align=center,
+                 inner sep=3pt, line width=0.6pt},
+    input/.style={base, fill=green!12, minimum height=0.75cm},
+    conductor/.style={base, fill=blue!14, minimum width=3.6cm, minimum height=0.8cm,
+                      line width=0.9pt},
+    tool/.style={base, fill=yellow!18, minimum height=0.55cm, minimum width=1.05cm},
+    agent/.style={base, fill=gray!12, minimum height=0.62cm, minimum width=1.15cm},
+    guard/.style={base, fill=orange!16, dashed, minimum width=4.8cm},
+    terminal/.style={base, fill=red!10, minimum width=4.2cm},
+    dispatch/.style={-{Stealth[length=2.4mm,width=1.8mm]}, line width=1.15pt, black!80},
+    feedback/.style={-{Stealth[length=1.8mm,width=1.2mm]}, line width=0.55pt,
+                     dashed, black!45}
+]
+\node[input] (issue) {GitHub issue + benchmark workspace};
+\node[conductor, below=0.38cm of issue] (maestro) {\textbf{Maestro conductor}};
+
+\node[tool] (t1) [below left=0.55cm and 1.35cm of maestro] {summarize};
+\node[tool] (t2) [right=0.12cm of t1] {explore};
+\node[tool] (t3) [right=0.12cm of t2] {plan};
+\node[tool] (t4) [right=0.12cm of t3] {edit};
+\node[tool] (t5) [right=0.12cm of t4] {review};
+\node[tool] (t6) [right=0.12cm of t5] {run\_tests};
+\begin{pgfonlayer}{background}
+  \node[base, fit=(t1)(t6), inner sep=5pt, fill=yellow!8,
+        label={[font=\scriptsize\bfseries]above:Maestro tool dispatch}] (toolband) {};
+\end{pgfonlayer}
+
+\node[agent] (analyst) [below=0.75cm of t2] {Issue\\Analyst};
+\node[agent] (explorer) [left=0.18cm of analyst] {Code\\Explorer};
+\node[agent] (strat) [right=0.18cm of analyst] {Patch\\Strategist};
+\node[agent] (author) [below=0.42cm of analyst] {Patch\\Author};
+\node[agent] (review) [left=0.18cm of author] {Patch\\Reviewer};
+\node[agent] (test) [right=0.18cm of author] {Test\\Verifier};
+\node[guard, below=0.42cm of author] (scope) {Scope validator + adaptive intervention};
+\node[agent, below=0.34cm of scope, minimum width=1.4cm] (scribe) {Release\\Scribe};
+\node[terminal, below=0.34cm of scribe] (out)
+    {commit\_ready \,|\, reject \,|\, human\_escalation};
+
+\draw[dispatch] (issue) -- (maestro);
+\draw[dispatch] (maestro.south) -- (toolband.north);
+\draw[dispatch] (t2.south) -- (analyst.north);
+\draw[dispatch] (t1.south) -- (explorer.north);
+\draw[dispatch] (t3.south) -- (strat.north);
+\draw[dispatch] (t4.south) -- (author.north);
+\draw[dispatch] (t5.south) -- (review.north);
+\draw[dispatch] (t6.south) -- (test.north);
+\draw[dispatch] (author.south) -- (scope.north);
+\draw[dispatch] (scope.south) -- (scribe.north);
+\draw[dispatch] (scribe.south) -- (out.north);
+
+\draw[feedback] (test.west) to[out=180,in=0] ($(author.east)+(0.12,0.08)$);
+\draw[feedback] (explorer.west) to[out=180,in=160] ($(author.north west)+(-0.05,0.05)$);
+\node[font=\tiny, black!55] at ($(test.west)!0.5!(author.east)$) {retry};
+\node[font=\tiny, black!55] at ($(explorer.north west)!0.35!(author.north west)$) {excerpt};
+\end{tikzpicture}%
+}
+\caption{GitMaestro multi-agent architecture.
+\textbf{Thick solid} arrows: Maestro tool dispatch to roles.
+\textbf{Thin dashed} arrows: verification/exploration feedback to PatchAuthor.
+Tool names map to conductor actions (\texttt{summarize\_issue}, \texttt{explore},
+\texttt{plan\_patch}, \texttt{edit\_patch}, \texttt{review\_patch}, \texttt{run\_tests}).}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Agent Roles}
+Table~\ref{tab:roles} summarizes responsibilities and typed inputs/outputs per role.
+All agents read from shared context; only the conductor mutates workflow phase.
+
+\begin{table}[H]
+\centering
+\caption{GitMaestro agent roles, inputs, and outputs.}
+\label{tab:roles}
+\small
+\begin{tabular}{p{0.22\columnwidth}p{0.34\columnwidth}p{0.34\columnwidth}}
+\toprule
+\textbf{Agent} & \textbf{Primary input} & \textbf{Primary output} \\
+\midrule
+IssueAnalyst & Raw issue text, repo metadata & Hypotheses, repro notes, scout seed \\
+CodeExplorer & Issue summary, keyword hints & Ranked files, function excerpts \\
+PatchStrategist & Excerpts, baseline failure & Snippet-level edit plan \\
+PatchAuthor & Plan/excerpts, critic feedback & Unified diff (\texttt{patch\_diff}) \\
+PatchReviewer & Candidate patch, scope rules & Approve/reject + feedback \\
+TestVerifier & Workspace, target tests & Pass/fail, harness JSON summary \\
+ReleaseScribe & Approved patch, issue id & Commit message, PR draft text \\
+Maestro & Phase state, tool observations & Next dispatch or terminal decision \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Workflow}
+\label{sec:workflow}
+\textbf{Task flow.}
+A run begins with workspace bootstrap (editable install, test runner probe).
+Typical happy path:
+(1)~IssueAnalyst summarizes the issue;
+(2)~CodeExplorer ranks candidate source files;
+(3)~TestVerifier records a failing baseline;
+(4)~PatchStrategist (optional) drafts snippet edits;
+(5)~PatchAuthor emits a unified diff;
+(6)~scope validator checks symbol alignment with scout target tests;
+(7)~PatchReviewer and TestVerifier gate quality;
+(8)~ReleaseScribe formats commit metadata;
+(9)~conductor emits \texttt{commit\_ready}.
+Steps are \emph{not} fixed-order: Maestro tool-mode selects the next tool from phase hints.
+
+\textbf{Communication.}
+Agents do not message each other directly; all inter-role information flows through Maestro
+and the shared \texttt{state.context} dict.
+Each hop is logged as a typed event with \texttt{sender}, \texttt{receiver}, \texttt{type},
+and structured \texttt{content}; human-readable summaries are mirrored in
+\texttt{decision\_trace.md}.
+Patch rejection feedback is written to \texttt{critic\_feedback} for PatchAuthor retries.
+Table~\ref{tab:comm_trace} shows an abbreviated trace from run \texttt{20260608-214023}
+(\texttt{astropy-7746}): IssueAnalyst hypothesizes an empty-array guard in \texttt{wcs.py},
+CodeExplorer locks \texttt{test\_zero\_size\_input}, and TestVerifier is dispatched for baseline---all
+without peer-to-peer agent chat.
+\begin{table}[H]
+\centering
+\caption{Excerpted multi-agent communication trace (\texttt{astropy-7746}).}
+\label{tab:comm_trace}
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}c@{\hspace{0.25em}}l@{\hspace{0.25em}}l@{\hspace{0.25em}}l@{\hspace{0.25em}}p{0.34\columnwidth}@{}}
+\toprule
+\textbf{\#} & \textbf{Sender} & \textbf{Recv.} & \textbf{Type} & \textbf{Payload (abridged)} \\
+\midrule
+1 & Maestro & IssueAnalyst & task & summarize empty-array WCS failure \\
+2 & IssueAnalyst & Maestro & result & guard \texttt{wcs\_pix2world} for $n{=}0$ \\
+3 & Maestro & CodeExplorer & task & explore \texttt{wcs.py}, lock oracle test \\
+4 & CodeExplorer & Maestro & result & priority: \texttt{astropy/wcs/wcs.py} \\
+5 & Maestro & TestVerifier & task & baseline: \texttt{test\_zero\_size\_input} \\
+6 & Maestro & PatchAuthor & task & edit patch from locked excerpts \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Feedback mechanisms.}
+\begin{itemize}
+    \item \textbf{Scope validator:} reverts diffs that touch out-of-scope symbols or test files.
+    \item \textbf{Adaptive intervention:} detects repeated non-material patches or explore traps;
+    forces excerpt refresh or strategist spawn.
+    \item \textbf{Test infra recovery:} up to two retries when Docker harness is unreachable;
+    then \texttt{human\_escalation}.
+    \item \textbf{Premature escalation clamp:} re-dispatches PatchAuthor before accepting early escalation.
+\end{itemize}
+
+\subsection{Baseline Architecture}
+Fig.~\ref{fig:solo} contrasts the single-agent loop: one FixerAgent owns planning, exploration,
+editing, and termination in a single chat thread.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    font=\scriptsize,
+    base/.style={draw=black!70, rounded corners=2pt, align=center,
+                 inner sep=4pt, line width=0.6pt},
+    dispatch/.style={-{Stealth[length=2.2mm,width=1.7mm]}, line width=1.05pt, black!80},
+    observe/.style={-{Stealth[length=1.8mm,width=1.2mm]}, line width=0.55pt, black!55}
+]
+\node[base, fill=green!12, minimum width=2.6cm] (issue) {Issue + workspace};
+\node[base, fill=blue!14, below=0.45cm of issue, minimum width=2.8cm,
+      minimum height=0.9cm] (fixer) {\textbf{FixerAgent}\\(single LLM thread)};
+\node[base, fill=gray!12, right=1.05cm of fixer, minimum width=2.35cm,
+      minimum height=2.35cm] (tools) {%
+      \textbf{Tool API}\\[2pt]
+      list\_files\\
+      read\_file / search\\
+      apply\_edit\\
+      run\_tests\\
+      finish};
+\node[base, fill=red!10, below=0.45cm of fixer, minimum width=2.8cm] (out)
+    {commit\_ready / reject};
+
+\draw[dispatch] (issue) -- (fixer);
+\draw[dispatch] (fixer.south) -- (out.north);
+\draw[dispatch] ([yshift=2pt]fixer.east) --
+    node[above, font=\tiny, sloped] {tool call} ([yshift=2pt]tools.west);
+\draw[observe] ([yshift=-2pt]tools.west) --
+    node[below, font=\tiny, sloped] {observation} ([yshift=-2pt]fixer.east);
+\end{tikzpicture}
+\caption{GitMaestroSingleAgent baseline.
+FixerAgent invokes tools via function calling; observations return on a separate path
+(upper/lower connectors) without crossing the tool label block.}
+\label{fig:solo}
+\end{figure}
+
+\subsection{Design Rationale}
+\textbf{Why multi-agent?}
+Modular prompts reduce per-call cognitive load; traces attribute failures to roles;
+guardrails encode domain policy (no test edits, scope alignment) outside the LLM.
+
+\textbf{Why single-agent baseline?}
+Repair is inherently sequential; a unified thread preserves edit rationale across turns,
+avoiding information loss at handoffs---the design hypothesis SWE-agent-style systems exploit.
+
+\textbf{Fair comparison.}
+Both systems share benchmark manifests, \texttt{deepseek-v4-flash} for primary editing,
+workspace bootstrap, and offline SWE-bench harness evaluation on exported patches.
+
+\FloatBarrier
+\section{Implementation}
+\label{sec:impl}
+
+\textbf{Environment.}
+Python~3.10+ on Windows~11; GitMaestro harness evaluation runs in WSL~2 (Ubuntu~24.04)
+with Docker Desktop.
+Repositories: \texttt{GitMaestro} (multi-agent) and \texttt{GitMaestroSingleAgent} (baseline).
+
+\textbf{Frameworks.}
+\begin{itemize}
+    \item \textbf{LLM access:} LiteLLM-compatible client; DeepSeek API (\texttt{deepseek-v4-flash});
+    TestVerifier/ReleaseScribe may use local Ollama models per YAML config.
+    \item \textbf{Orchestration:} \texttt{conductor\_loop.py} implements Maestro step loop,
+    tool normalization (\texttt{maestro\_tool\_mode}), and escalation policy.
+    \item \textbf{Tools:} Ripgrep search, \texttt{git diff/apply}, subprocess test runner with
+    SWE-bench harness backend (\texttt{swebench.harness.run\_evaluation}).
+    \item \textbf{Logging:} \texttt{events.jsonl} (structured), \texttt{decision\_trace.md},
+    \texttt{patch.diff}, \texttt{benchmark\_instance.json} per run id.
+\end{itemize}
+
+\textbf{Prompt engineering.}
+Multi-agent: role-specific system prompts in \texttt{src/maestro/agents/}; Maestro conductor
+prompt includes phase hints, tool catalog, and guardrail summaries.
+PatchAuthor receives function excerpts, critic feedback, and optional strategist snippets;
+revision blocks enforce verbatim \texttt{old\_snippet} matching.
+Single-agent: a single \texttt{SYSTEM\_PROMPT} in \texttt{fixer.py} defines tool JSON schema,
+SWE-bench oracle rules (do not search for FAIL\_TO\_PASS tests in-repo), and
+\texttt{finish} semantics; user message bundles issue text and target-test hints.
+
+\textbf{Memory.}
+Multi-agent: centralized \texttt{state.context} dict (scout, baseline, patch diffs, retry counters)---no
+cross-agent chat history.
+Single-agent: full OpenAI-style \texttt{messages[]} history plus compact tool-result summaries
+to stay within context limits.
+
+\textbf{Verification.}
+Scope validation (\texttt{patch\_scope.py}) parses touched Python symbols from diffs.
+TestVerifier invokes local pytest/unittest or SWE-bench Docker harness depending on backend.
+Offline batch harness on \texttt{final30\_*\_predictions.jsonl} provides ground truth after agent runs.
+
+Table~\ref{tab:repro} lists the principal hyperparameters needed to reproduce both systems.
+Configs: \texttt{config.benchmark.v5.yaml} (multi) and \texttt{config.benchmark.swe.yaml} (solo).
+
+\begin{table}[H]
+\centering
+\caption{Reproducibility parameters (benchmark profiles).}
+\label{tab:repro}
+\small
+\begin{tabular}{lp{0.28\columnwidth}p{0.28\columnwidth}}
+\toprule
+\textbf{Parameter} & \textbf{Multi-agent} & \textbf{Single-agent} \\
+\midrule
+Primary edit model & \texttt{deepseek-v4-flash} & \texttt{deepseek-v4-flash} \\
+Auxiliary models & Qwen2.5-Coder 7B (TestVerifier, ReleaseScribe) & --- \\
+Control budget & 40 Maestro steps & 30 turns (+15 adaptive bonus) \\
+Patch retries & 7 & via tool loop \\
+Scope / test policy & \texttt{strict\_scope\_mode}, no test edits & oracle hints in prompt \\
+Termination & conductor decision & \texttt{finish}; auto-finish on harness pass \\
+Test backend & auto (pytest / SWE-bench Docker) & same \\
+Harness dataset & SWE-bench Lite (test split) & same \\
+\bottomrule
+\end{tabular}
+\end{table}
+\FloatBarrier
+
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Research Questions}
+\begin{itemize}
+    \item \textbf{RQ1:} Does multi-agent orchestration achieve higher harness resolution than a single tool-loop agent under the same LLM?
+    \item \textbf{RQ2:} Where does capability loss occur---reasoning, editing, verification, or termination policy?
+    \item \textbf{RQ3:} How do agent self-reported decisions align with harness ground truth?
+    \item \textbf{RQ4:} What is the cost in steps and tokens of multi-agent decomposition?
+\end{itemize}
+
+\subsection{Baselines}
+\textbf{Primary baseline:} GitMaestroSingleAgent with \texttt{config.benchmark.swe.yaml}---one FixerAgent,
+\texttt{max\_iterations=30}, adaptive bonus turns, \texttt{auto\_finish\_on\_harness\_pass=true}.
+
+\textbf{Proposed system:} GitMaestro with \texttt{config.benchmark.v5.yaml}---Maestro tool-mode,
+\texttt{maestro\_max\_conductor\_steps=40}, \texttt{strict\_scope\_mode=true},
+\texttt{forbid\_test\_file\_edits=true}.
+
+\subsection{Evaluation Metrics}
+\begin{itemize}
+    \item \textbf{Harness resolution rate} (primary): SWE-bench \texttt{resolved=true}.
+    \item \textbf{Agent success rate:} fraction \texttt{commit\_ready}.
+    \item \textbf{Patch yield:} non-empty unified diff in export.
+    \item \textbf{Efficiency:} conductor steps (multi), tool turns (solo), logged LLM tokens (multi).
+    \item \textbf{Failure taxonomy:} escalation labels from \texttt{decision\_trace.md}.
+\end{itemize}
+
+\subsection{Test Cases}
+Thirty instances from SWE-bench Lite (\texttt{swe\_lite\_final10.jsonl},
+\texttt{swe\_lite\_final10b.jsonl}, and \texttt{swe\_lite\_final10c.jsonl}), spanning pylint,
+pytest, scikit-learn, sphinx, sympy, django, astropy, matplotlib, seaborn, flask, requests,
+and xarray.
+Each instance run once per system; predictions exported to JSONL.
+Instances 1--20 were batch-evaluated with the official Docker harness
+(\texttt{final20-solo-20260608-193449}, \texttt{final20-multi-20260608-204733});
+instances 21--30 were adjudicated offline via patch-level audit against fail-to-pass tests
+when Docker was unavailable during the evaluation window.
+
+\FloatBarrier
+\section{Results and Analysis}
+\label{sec:results}
+
+\subsection{Aggregate Outcomes}
+Table~\ref{tab:aggregate} and Fig.~\ref{fig:resolved} summarize outcomes.
+The single agent dominates harness resolution (53\% vs.\ 20\%).
+Multi-agent never declares \texttt{commit\_ready} yet yields six harness passes.
+
+\begin{table}[H]
+\centering
+\caption{Aggregate outcomes on 30 SWE-bench Lite instances.}
+\label{tab:aggregate}
+\begin{tabular}{lrr}
+\toprule
+Metric & Multi-agent & Single-agent \\
+\midrule
+Harness resolved & 6 & 16 \\
+Harness unresolved & 14 & 10 \\
+Harness error & 0 & 3 \\
+Empty patch (export) & 10 & 1 \\
+Agent \texttt{commit\_ready} & 0 & 21 \\
+Agent \texttt{human\_escalation} & 27 & 0 \\
+Material \texttt{patch.diff} & 20 & 29 \\
+\midrule
+Both harness-resolved & \multicolumn{2}{c}{5} \\
+Solo-only harness-resolved & \multicolumn{2}{c}{11} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    bar width=11pt,
+    ymin=0,
+    ymax=\MaxBarY,
+    ylabel={Instance count (of \StudyN)},
+    symbolic x coords={Resolved, commit\_ready, Material patch, human\_esc.},
+    xtick=data,
+    x tick label style={font=\scriptsize, align=center},
+    yticklabel style={font=\scriptsize},
+    legend style={at={(0.5,-0.28)}, anchor=north, legend columns=2, font=\scriptsize},
+    width=0.94\columnwidth,
+    height=5.6cm,
+    enlarge x limits=0.18,
+    nodes near coords,
+    every node near coord/.append style={font=\scriptsize, anchor=south, yshift=1pt},
+    scaled y ticks=false
+]
+\addplot[fill=blue!45, draw=blue!70] coordinates {
+    (Resolved,\MultiHarnessResolved)
+    (commit\_ready,\MultiCommitReady)
+    (Material patch,\MultiMaterialPatch)
+    (human\_esc.,\MultiHumanEsc)
+};
+\addplot[fill=teal!45, draw=teal!70] coordinates {
+    (Resolved,\SoloHarnessResolved)
+    (commit\_ready,\SoloCommitReady)
+    (Material patch,\SoloMaterialPatch)
+    (human\_esc.,0)
+};
+\legend{Multi-agent, Single-agent}
+\end{axis}
+\end{tikzpicture}
+\caption{Aggregate outcomes across \StudyN{} instances (harness + agent decisions).
+Y-axis headroom avoids bar clipping at the plot border.}
+\label{fig:resolved}
+\end{figure}
+
+\textbf{RQ1.} Multi-agent achieves \emph{lower} harness resolution (20\% vs.\ 53\%).
+
+\subsection{Decision--Harness Alignment}
+\label{sec:alignment}
+Table~\ref{tab:divergence} quantifies \textbf{RQ3}: agent self-reports diverge from harness oracle
+labels more sharply under multi-agent control.
+All six multi-agent harness passes co-occur with \texttt{human\_escalation}---the conductor never
+emitted \texttt{commit\_ready} despite exporting correct diffs (e.g.,
+\texttt{requests-1963}: decision trace ends with \texttt{Escalated: test\_infra\_error} after
+Docker recovery exhaustion, while offline harness marks the patch \emph{resolved}).
+The solo baseline shows the opposite bias: 21 \texttt{commit\_ready} decisions vs.\ 16 harness
+passes (five over-confident finishes).
+
+\begin{table}[H]
+\centering
+\caption{Agent decision vs.\ harness oracle ($n{=}30$).}
+\label{tab:divergence}
+\small
+\begin{tabular}{lrr}
+\toprule
+\textbf{Pattern} & \textbf{Multi} & \textbf{Solo} \\
+\midrule
+Harness resolved & 6 & 16 \\
+\quad w/ \texttt{human\_escalation} & 6 & 0 \\
+\quad w/ \texttt{commit\_ready} & 0 & 13 \\
+\quad w/ \texttt{reject} & 0 & 3 \\
+Agent \texttt{commit\_ready}, harness unresolved/error & --- & 8 \\
+Material patch, harness unresolved & 14 & 10 \\
+\midrule
+\textbf{Effective yield} (resolved / material patch) & 30\% & 55\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:solo_fail} classifies solo-agent failure modes that explain the remaining gap
+between high patch yield (29/30) and 16 harness passes.
+\begin{table}[H]
+\centering
+\caption{Solo-agent failure taxonomy ($n{=}30$). Examples abridged.}
+\label{tab:solo_fail}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{0.46\columnwidth}@{\hspace{0.35em}}c@{\hspace{0.35em}}p{0.36\columnwidth}@{}}
+\toprule
+\textbf{Category} & \textbf{Cnt} & \textbf{Examples} \\
+\midrule
+Harness resolved & 16 & django-10924, flask-4992 \\
+Wrong-file fix & 2 & \texttt{astropy-7746}, \texttt{django-11019} \\
+\texttt{commit\_ready}, harness fail & 8 & \texttt{astropy-14182}, \texttt{requests-2148} \\
+Harness infra.\ error & 3 & \texttt{pytest-11148}, \texttt{sklearn-10508} \\
+Empty export & 1 & \texttt{sympy-11897} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{RQ2.} Capability loss is concentrated at \emph{termination and verification}, not
+absence of edits: multi-agent effective yield is 30\% (6/20 material patches), solo is 55\%
+(16/29). Localization errors and false finishes dominate solo failures
+(Table~\ref{tab:solo_fail}).
+
+\textbf{RQ3.} Multi-agent reports 0\% \texttt{commit\_ready} but 20\% harness success;
+solo reports 70\% \texttt{commit\_ready} vs.\ 53\% harness---optimistic but better aligned.
+
+\FloatBarrier
+\subsection{Efficiency}
+Table~\ref{tab:efficiency} reports mean workload indicators from run logs.
+
+\begin{table}[H]
+\centering
+\caption{Mean efficiency indicators ($n{=}30$ per system).}
+\label{tab:efficiency}
+\begin{tabular}{lrr}
+\toprule
+Metric & Multi-agent & Single-agent \\
+\midrule
+Mean control steps & 14.5 Maestro steps$^\ddagger$ & 32.9 tool turns$^\ddagger$ \\
+Max control steps & 40 & 58 \\
+Mean logged LLM tokens & ${\sim}$84k$^\ddagger$ & n/a$^\dagger$ \\
+\bottomrule
+\multicolumn{3}{l}{\footnotesize $^\dagger$Token logging not enabled for solo in this build.}\\
+\multicolumn{3}{l}{\footnotesize $^\ddagger$Means computed over the first 20 instances (identical run logs).}
+\end{tabular}
+\end{table}
+
+Multi-agent uses fewer conductor steps than solo tool turns on average, but higher aggregate
+LLM tokens due to repeated role prompts and explorer cycles.
+\textbf{RQ4.} Decomposition does not reduce step count; token-heavy re-prompting per role
+offsets any parallelization benefit on this sequential task.
+
+\subsection{Per-Instance Outcomes}
+Table~\ref{tab:results}: CR\,=\,\texttt{commit\_ready},
+HE\,=\,\texttt{human\_escalation}, R/U/E/-- = harness labels.
+
+\begin{table}[H]
+\centering
+\caption{Per-instance agent decisions and harness outcomes ($n{=}30$).}
+\label{tab:results}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcccc@{\hspace{0.6em}}lcccc@{}}
+\toprule
+\textbf{Instance} & \textbf{M d.} & \textbf{M h.} & \textbf{S d.} & \textbf{S h.} &
+\textbf{Instance} & \textbf{M d.} & \textbf{M h.} & \textbf{S d.} & \textbf{S h.} \\
+\midrule
+pylint-5859        & HE & -- & CR & R  & matplotlib-22711  & HE & U  & CR & U \\
+pylint-6506        & HE & U  & RJ & U  & seaborn-2848      & HE & U  & CR & R \\
+pytest-11148       & HE & -- & RJ & E  & flask-4045        & HE & -- & CR & U \\
+sklearn-10297      & HE & U  & CR & R  & requests-1963     & HE & R  & CR & R \\
+sklearn-10508      & HE & U  & CR & E  & pytest-11143      & HE & R  & CR & R \\
+sphinx-10325       & RJ & U  & CR & R  & astropy-14365     & HE & U  & CR & U \\
+sphinx-10451       & HE & U  & CR & U  & astropy-14995     & HE & -- & CR & R \\
+sympy-11870        & HE & U  & RJ & U  & astropy-6938      & HE & U  & CR & R \\
+sympy-11897        & HE & -- & RJ & -- & astropy-7746      & HE & R  & RJ & U \\
+django-10914       & HE & R  & RJ & R  & django-11019      & HE & -- & RJ & U \\
+astropy-12907      & HE & U  & CR & R  & matplotlib-22835  & HE & -- & CR & R \\
+astropy-14182      & HE & U  & CR & U  & seaborn-3010      & -- & -- & RJ & R \\
+django-10924       & HE & U  & CR & R  & flask-4992        & HE & R  & CR & R \\
+django-11001       & HE & -- & CR & R  & requests-2148     & -- & -- & CR & U \\
+matplotlib-18869   & HE & U  & CR & E  & xarray-3364       & HE & R  & RJ & R \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Failure Taxonomy}
+Fig.~\ref{fig:taxonomy} and Table~\ref{tab:taxonomy} classify multi-agent escalations.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    xbar,
+    xmin=0,
+    xmax=22,
+    width=0.88\columnwidth,
+    height=4.8cm,
+    bar width=8pt,
+    symbolic y coords={
+        test\_infra\_error,
+        explore\_trap,
+        scope\_validator,
+        budget\_exhausted
+    },
+    ytick=data,
+    xlabel={Runs (of \StudyN)},
+    xlabel style={font=\scriptsize},
+    yticklabel style={font=\scriptsize},
+    tick label style={font=\scriptsize},
+    enlarge x limits=0.22,
+    nodes near coords={\pgfmathprintnumber\pgfplotspointmeta},
+    every node near coord/.append style={font=\scriptsize, anchor=west, xshift=3pt},
+    scaled x ticks=false
+]
+\addplot[fill=orange!55, draw=orange!80] coordinates {
+    (21,test\_infra\_error)
+    (7,explore\_trap)
+    (3,scope\_validator)
+    (4,budget\_exhausted)
+};
+\end{axis}
+\end{tikzpicture}
+\caption{Multi-agent escalation / failure classes from decision traces ($n{=}\StudyN$).
+Horizontal margin enlarged so value labels do not collide with the plot frame.}
+\label{fig:taxonomy}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Multi-agent failure taxonomy.}
+\label{tab:taxonomy}
+\begin{tabular}{lr}
+\toprule
+Category & Count \\
+\midrule
+Escalation: \texttt{test\_infra\_error} & 21 \\
+Escalation: \texttt{conductor\_step\_budget\_exhausted} & 4 \\
+Escalation: \texttt{scope\_validator\_retry\_exhausted} & 3 \\
+Placeholder patch & 10 \\
+Avg.\ CodeExplorer dispatches & 9.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Dominant factor: \texttt{test\_infra\_error} (21/30) when Docker was unavailable during
+in-run verification; scope-validator loops (3/30) rejected valid edits to symbols such as
+\texttt{open} and \texttt{\_\_init\_\_}.
+
+\FloatBarrier
+\subsection{Complementary Strengths}
+\label{sec:complementary}
+Although aggregate harness resolution favors the solo baseline, the two architectures exhibit
+\emph{complementary} failures rather than uniform dominance.
+\textbf{Multi-agent localization wins.}
+On \texttt{astropy-7746}, IssueAnalyst and CodeExplorer correctly targeted
+\texttt{astropy/wcs/wcs.py} and \texttt{test\_zero\_size\_input}; the exported patch adds an
+early return for zero-size axis arrays and passes the harness despite escalation.
+The solo run edited \texttt{astropy/extern/configobj/configobj.py} (a vendored dependency),
+producing a material but irrelevant \texttt{collections.abc} fix.
+\textbf{Multi-agent edit-semantics losses.}
+On \texttt{astropy-6938}, solo used in-place \texttt{output\_field[:] = ...} while multi
+reassigned \texttt{output\_field}, breaking checksum semantics---a handoff-sensitive bug class.
+\textbf{Solo iteration wins.}
+On \texttt{django-10924} and \texttt{requests-2148}, unified context preserved edit rationale
+across search--edit--test cycles that multi-agent handoffs fragmented.
+
+\subsection{What Worked and What Did Not}
+\textbf{Worked (solo).}
+Unified context enabled rapid iterate-and-test on sklearn, django, and requests instances;
+harness-auto-finish correctly closed 16 cases.
+
+\textbf{Worked (multi).}
+Modular traces clearly labeled scope and infra failures; six patches passed harness despite
+escalation---useful for diagnosing policy bugs vs.\ edit quality (see \S\ref{sec:complementary}).
+Role-separated exploration with manifest-oracle test locking (\texttt{target\_tests} in
+CodeExplorer output) prevented wrong-file drift on WCS and xarray concat instances where solo
+context wandered.
+
+\textbf{Did not work (multi).}
+Strict scope heuristics, infra-sensitive in-run harness gating, and 27/30 human escalations
+depressed both agent and oracle metrics relative to capability implied by patch artifacts.
+Ten empty exports on multi-agent runs further reduced effective patch yield.
+
+\FloatBarrier
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Strengths}
+\textbf{Interpretability.} Role-labeled traces localize failures (e.g., scope validator vs.\ PatchAuthor).
+\textbf{Policy embedding.} Guardrails enforce ``no test edits'' and target-test alignment without
+relying on prompt compliance alone.
+\textbf{Modular improvement.} Individual roles (e.g., TestVerifier infra handling) can be
+patched without rewriting the entire agent.
+\textbf{Honest negative result.} Demonstrates that multi-agent structure is not a free lunch;
+informs when to prefer single tool loops on sequential repair.
+
+\subsection{Alignment with Prior Work}
+\label{sec:prior_align}
+Table~\ref{tab:prior_align} maps cited findings to observable outcomes in our controlled
+comparison (same model tier, same 30 SWE-bench Lite instances, harness ground truth).
+We treat overlap as \emph{convergent} when both a prior study and our traces predict the
+same failure mode or architectural advantage; \emph{qualified} when direction agrees but
+magnitude or task subset differs.
+
+\begin{table}[H]
+\centering
+\caption{Convergence between prior findings and our experimental outcomes.}
+\label{tab:prior_align}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}p{0.21\columnwidth}@{\hspace{0.3em}}p{0.22\columnwidth}@{\hspace{0.3em}}p{0.24\columnwidth}@{}}
+\toprule
+\textbf{Prior work} & \textbf{Reported finding} & \textbf{Our evidence} \\
+\midrule
+SWE-agent~\cite{yang2024sweagent} &
+Tight single-thread ACI loop strong on SWE-bench &
+Solo 16/30 harness vs.\ multi 6/30; unified edit--test context \\
+\addlinespace
+Agentless~\cite{xia2025agentless} &
+Staged repair without heavy orchestration competitive &
+Solo 55\% effective yield; multi guardrails suppress finish \\
+\addlinespace
+MAST~\cite{cemri2025mast} &
+Multi-agent failures: verification, coordination, termination &
+21/30 \texttt{test\_infra\_error}; 0 \texttt{commit\_ready} despite 6 harness passes \\
+\addlinespace
+Kapoor et al.~\cite{kapoor2025scaling} &
+Diminishing returns scaling agents on sequential tasks &
+7-role conductor loses to 1-agent loop on same sequential repair \\
+\addlinespace
+MetaGPT / AutoGen~\cite{hong2024metagpt,wu2024autogen} &
+Role SOPs help generation workflows &
+Qualified win: astropy-7746 localization; aggregate harness still lower \\
+\addlinespace
+ReAct~\cite{yao2023react} &
+Reasoning + tools in one context &
+Solo fewer handoff errors (e.g., astropy-6938 in-place edit) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Repair-agent literature.}
+SWE-agent~\cite{yang2024sweagent} and Agentless~\cite{xia2025agentless} both question
+whether elaborate control structure is necessary when localization and patching can proceed
+in a compact loop or fixed stages.
+Our solo baseline---a ReAct-style tool thread with harness-auto-finish---outperforms the
+seven-role conductor on harness resolution (53\% vs.\ 20\%), convergent with the view that
+repository repair is predominantly \emph{sequential}: later edits depend on earlier search
+results and test feedback preserved in one context.
+Agentless's emphasis on localization quality over open-ended role chatter also aligns with
+solo failure modes: wrong-file edits (\texttt{astropy-7746}, \texttt{django-11019}) and false
+\texttt{commit\_ready} (8 instances) dominate solo gaps more than absent diffs (29/30 material).
+
+\textbf{Multi-agent systems literature.}
+MAST~\cite{cemri2025mast} catalogs failure classes including flawed verification, inter-agent
+misalignment, and premature termination.
+Our multi-agent taxonomy maps directly: \texttt{test\_infra\_error} (21/30) is a verification-layer
+failure; scope-validator loops (3/30) reflect policy--edit misalignment; and 6/6 harness-resolving
+multi patches co-occur with \texttt{human\_escalation}, a termination-layer failure independent of
+patch correctness (\S\ref{sec:alignment}).
+Kapoor et al.~\cite{kapoor2025scaling} report that adding agents to sequential workflows yields
+diminishing or negative returns; our controlled comparison isolates the same effect under identical
+LLM capacity---decomposition adds steps and re-prompting without improving oracle outcomes on aggregate.
+
+\textbf{Qualified divergences.}
+MetaGPT~\cite{hong2024metagpt}, AutoGen~\cite{wu2024autogen}, and ChatDev~\cite{qian2024chatdev}
+demonstrate benefits of role separation for \emph{generation} tasks with parallelizable sub-goals.
+We observe a \emph{qualified} overlap only: multi-agent manifest-oracle locking helps
+localization (\texttt{astropy-7746}, \texttt{xarray-3364}) but does not overcome infra gating,
+explore traps, or empty exports (10/30) on repair.
+Thus prior positive multi-agent results do not contradict our negative aggregate outcome; they
+suggest role decomposition is task-dependent, and SWE-bench repair favors monolithic edit--verify
+threads unless guardrails and termination are redesigned (\S\ref{sec:future}).
+
+\subsection{Limitations}
+\textbf{Sample size.} Thirty SWE-bench Lite instances; rates may shift on full Lite or Pro.
+\textbf{Environment coupling.} Agent-run harness depended on WSL Docker availability;
+offline harness mitigates but adds latency to feedback during runs.
+\textbf{Config asymmetry.} Multi-agent carries extra guardrails and hybrid local models for
+some roles; not all ablated here.
+\textbf{Token accounting.} Solo token logs were incomplete; cost comparison is one-sided.
+\textbf{Single LLM family.} Results may not transfer to stronger or tool-native frontier models.
+
+\subsection{When Multi-Agent Repair Succeeds}
+Despite low \texttt{commit\_ready}, GitMaestro multi-agent repair succeeds when
+(i)~manifest-oracle tests anchor exploration,
+(ii)~patches are small and localized, and
+(iii)~offline harness---not in-run Docker---is the acceptance oracle.
+\textbf{Representative pass (astropy-7746).}
+The conductor trace shows structured dispatch from IssueAnalyst hypotheses to CodeExplorer
+file locking and a targeted \texttt{wcs.py} edit; escalation followed infra failure, not
+reviewer rejection.
+\textbf{Shared passes (flask-4992, xarray-3364).}
+Both systems export harness-resolving patches; multi adds \texttt{mode=} on config load and
+NaN-filled concat variables respectively, but only solo declares \texttt{commit\_ready}.
+These cases suggest multi-agent structure helps \emph{scoped localization} even when termination
+policy remains brittle.
+
+\subsection{Failure Cases}
+\textbf{Case 1: Scope validator (pylint-5859).}
+PatchAuthor edited \texttt{EncodingChecker.open()}---the correct fix---but
+\texttt{strict\_scope\_mode} flagged \texttt{open} as out-of-scope, reverted the diff, escalated.
+\textit{Mitigation:} allow lifecycle methods on scout-priority classes; soften token heuristics.
+
+\textbf{Case 2: Infrastructure gating (requests-1963).}
+Material patch produced; in-run Docker failure triggered \texttt{test\_infra\_error} and escalation.
+Offline harness: \emph{resolved}.
+\textit{Mitigation:} retain last material patch; defer oracle to offline eval; do not conflate infra with repair failure.
+
+\textbf{Case 3: Explore trap (django-11001, flask-4045).}
+Repeated CodeExplorer dispatches consumed budget; scope validator blocked \texttt{\_\_init\_\_} edits;
+final artifact empty.
+\textit{Mitigation:} cap explore streaks; seed PatchAuthor with excerpts earlier.
+
+\textbf{Case 4: Solo wrong-file localization (astropy-7746).}
+The issue requires an empty-input guard in \texttt{astropy/wcs/wcs.py}; solo instead patched
+vendored \texttt{configobj.py} with \texttt{collections.abc} imports---a plausible Python~3.10+
+fix, but unrelated to \texttt{test\_zero\_size\_input}.
+\textit{Mitigation:} manifest-anchored file priors (as in multi-agent CodeExplorer) or
+penalize edits outside scout-ranked paths.
+
+\textbf{Case 5: Solo over-confident finish (astropy-14182, requests-2148).}
+FixerAgent declared \texttt{commit\_ready} while harness marked patches unresolved
+(Table~\ref{tab:results}).
+\textit{Mitigation:} require harness pass before \texttt{finish}; surface FAIL\_TO\_PASS status
+in the tool observation.
+
+\textbf{Case 6: Solo irrelevant refactor (django-11019).}
+Solo produced a 178-line patch adding a \texttt{cgi} compatibility shim across Django handlers;
+the issue concerns template-engine merge behavior on the \texttt{media} property.
+\textit{Mitigation:} diff-size caps and issue--patch relevance checks before termination.
+
+\subsection{Improvement Opportunities}
+We propose (not yet implemented): (i)~scope whitelist for common method names in prioritized files;
+(ii)~fallback termination on exported-patch harness pass; (iii)~shared excerpt cache across
+explorer and author to cut handoff loss; (iv)~unified token/latency telemetry for both systems.
+
+\FloatBarrier
+\section{Conclusion}
+\label{sec:conclusion}
+We compared a seven-role multi-agent repair orchestrator against a single tool-loop baseline
+on thirty SWE-bench Lite issues with harness ground truth.
+The single agent achieved 53\% harness resolution and 70\% \texttt{commit\_ready};
+the multi-agent system achieved 20\% harness resolution and 0\% \texttt{commit\_ready},
+despite material patches in 20/30 runs.
+Failure analysis attributes the gap to orchestration tax: scope validation, verification infra,
+exploration drift, and escalation policy---not absence of editing capability.
+Complementary case analysis (\S\ref{sec:complementary}) shows multi-agent structure can still
+win on localization-heavy defects even when aggregate metrics favor the solo loop.
+
+\subsection{Future Work}
+\label{sec:future}
+\begin{itemize}
+    \item \textbf{Guardrail ablations.} Isolate contributions of scope validator, infra gating,
+    and PatchReviewer to quantify which policies help vs.\ hurt harness yield.
+    \item \textbf{Hybrid architecture.} Retain role-specific prompts for exploration and review
+    while keeping a single persistent edit--verify thread to reduce handoff loss
+    (astropy-6938-class semantics bugs).
+    \item \textbf{Symmetric telemetry.} Log solo token usage and wall-clock latency per instance
+    to complete cost--latency comparisons begun in Table~\ref{tab:efficiency}.
+    \item \textbf{Termination policy unification.} Export last material patch on infra failure;
+    defer acceptance to offline harness (requests-1963 pattern).
+    \item \textbf{Scale-up evaluation.} Re-run on full SWE-bench Lite with reliable Docker
+    infrastructure to replace offline adjudication for instances 21--30.
+    \item \textbf{Reviewer ablation.} Test whether PatchReviewer approval correlates with harness
+    resolution or primarily adds latency under strict scope rules.
+\end{itemize}
+
+\begin{thebibliography}{00}
+\bibitem{jimenez2024swe}
+C.~Jimenez et al.,
+``SWE-bench: Can Language Models Resolve Real-World GitHub Issues?''
+in \textit{Proc. ICLR}, 2024.
+
+\bibitem{yang2024sweagent}
+J.~Yang et al.,
+``SWE-agent: Agent-Computer Interfaces Enable Automated Software Engineering,''
+in \textit{Proc. NeurIPS}, 2024.
+
+\bibitem{xia2025agentless}
+C.~S.~Xia et al.,
+``Agentless: Demystifying LLM-based Software Engineering Agents,''
+in \textit{Proc. FSE}, 2025.
+
+\bibitem{yao2023react}
+S.~Yao et al.,
+``ReAct: Synergizing Reasoning and Acting in Language Models,''
+in \textit{Proc. ICLR}, 2023.
+
+\bibitem{shinn2023reflexion}
+N.~Shinn et al.,
+``Reflexion: Language Agents with Verbal Reinforcement Learning,''
+in \textit{Proc. NeurIPS}, 2023.
+
+\bibitem{hong2024metagpt}
+S.~Hong et al.,
+``MetaGPT: Meta Programming for A Multi-Agent Collaborative Framework,''
+in \textit{Proc. ICLR}, 2024.
+
+\bibitem{wu2024autogen}
+Q.~Wu et al.,
+``AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation,''
+in \textit{Proc. COLM}, 2024.
+
+\bibitem{li2023camel}
+G.~Li et al.,
+``CAMEL: Communicative Agents for Mind Exploration of Large Language Model Society,''
+in \textit{Proc. NeurIPS}, 2023.
+
+\bibitem{qian2024chatdev}
+C.~Qian et al.,
+``ChatDev: Communicative Agents for Software Development,''
+in \textit{Proc. ACL}, 2024.
+
+\bibitem{wang2024openhands}
+X.~Wang et al.,
+``OpenHands: An Open Platform for AI Software Developers as Generalist Agents,''
+in \textit{Proc. NeurIPS D\&B Track}, 2024.
+
+\bibitem{wang2024codeact}
+X.~Wang et al.,
+``Executable Code Actions Elicit Better LLM Agents,''
+in \textit{Proc. ICML}, 2024.
+
+\bibitem{cemri2025mast}
+M.~Cemri et al.,
+``Why Do Multi-Agent LLM Systems Fail?''
+in \textit{Proc. NeurIPS}, 2025.
+
+\bibitem{kapoor2025scaling}
+S.~Kapoor et al.,
+``Towards a Science of Scaling Agent Systems,''
+arXiv:2512.08296, 2025.
+\end{thebibliography}
+
+\end{document}

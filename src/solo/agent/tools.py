@@ -136,15 +136,18 @@ class ToolExecutor:
                 cwd=str(self.workspace),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 shell=False,
                 check=False,
             )
-        except FileNotFoundError:
+        except (FileNotFoundError, UnicodeDecodeError, subprocess.SubprocessError):
             return None
         if completed.returncode not in (0, 1):
             return None
+        stdout = completed.stdout or ""
         hits: list[dict[str, str]] = []
-        for line in completed.stdout.splitlines():
+        for line in stdout.splitlines():
             parts = line.split(":", 2)
             if len(parts) < 3:
                 continue
@@ -221,6 +224,8 @@ class ToolExecutor:
                 cwd=str(self.workspace),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 shell=False,
                 check=False,
             )
@@ -230,7 +235,7 @@ class ToolExecutor:
             return {
                 "ok": False,
                 "error": "git_apply_failed",
-                "stderr": completed.stderr[-2000:],
+                "stderr": (completed.stderr or "")[-2000:],
             }
         diff = self.workspace_git_diff()
         if diff:
@@ -268,11 +273,14 @@ class ToolExecutor:
             cwd=str(self.workspace),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             shell=False,
             check=False,
         )
-        if completed.returncode == 0 and completed.stdout.strip():
-            return completed.stdout
+        stdout = completed.stdout or ""
+        if completed.returncode == 0 and stdout.strip():
+            return stdout
         return self.last_patch_diff
 
     def _resolve(self, rel_path: str) -> Path | None:
